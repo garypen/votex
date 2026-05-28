@@ -100,9 +100,14 @@ pub fn admin_dashboard(polls: &[(Poll, i32)]) -> Markup {
 
             // Right Column - Polls List
             div class="lg:col-span-2 space-y-6" {
-                h2 class="text-xl font-bold text-slate-100 flex items-center gap-2" {
-                    span class="text-indigo-400" { "📊" }
-                    span { "Active & Past Polls" }
+                h2 class="text-xl font-bold text-slate-100 flex items-center justify-between" {
+                    div class="flex items-center gap-2" {
+                        span class="text-indigo-400" { "📊" }
+                        span { "Active & Past Polls" }
+                    }
+                    a href="/logout" class="bg-rose-950/40 hover:bg-rose-900/40 text-rose-400 hover:text-rose-350 text-xs font-semibold py-1.5 px-3 rounded-xl border border-rose-900/50 transition-colors" {
+                        "🔒 Logout"
+                    }
                 }
 
                 @if polls.is_empty() {
@@ -244,7 +249,7 @@ pub fn poll_management(poll: &Poll, unused_tokens: &[String], host: &str) -> Mar
                     } @else {
                         div class="grid grid-cols-1 gap-3" {
                             @for token in unused_tokens {
-                                @let vote_url = format!("http://{}/vote?token={}", host, token);
+                                @let vote_url = format!("http://{}/vote?poll_id={}&token={}", host, poll.id, token);
                                 div class="flex items-center gap-3 bg-slate-950/50 border border-slate-850 p-3 rounded-xl hover:border-slate-800 transition-colors" {
                                     input type="text" readonly value=(vote_url)
                                         class="bg-transparent border-none text-xs text-slate-300 flex-grow focus:outline-none select-all font-mono";
@@ -291,6 +296,7 @@ pub fn voting_page(poll: &Poll, choices: &[Choice], token: &str, error: Option<&
 
                 form action="/vote" method="POST" class="space-y-6" {
                     input type="hidden" name="token" value=(token);
+                    input type="hidden" name="poll_id" value=(poll.id);
 
                     div class="space-y-3" {
                         p class="text-xs font-semibold text-slate-400 uppercase tracking-wider mb-2" { "Select one option:" }
@@ -319,7 +325,7 @@ pub fn voting_page(poll: &Poll, choices: &[Choice], token: &str, error: Option<&
     }
 }
 
-pub fn enter_token_page(error: Option<&str>) -> Markup {
+pub fn enter_token_page(error: Option<&str>, poll_id: Option<&str>) -> Markup {
     html! {
         div class="max-w-md mx-auto" {
             div class="bg-slate-900/60 backdrop-blur-md border border-slate-800/80 rounded-3xl p-8 shadow-2xl space-y-6" {
@@ -330,8 +336,15 @@ pub fn enter_token_page(error: Option<&str>) -> Markup {
                 }
 
                 @if let Some(err) = error {
-                    div class="bg-rose-500/10 border border-rose-500/20 rounded-xl p-3 text-xs text-rose-400 text-center" {
-                        (err)
+                    div class="bg-rose-500/10 border border-rose-500/20 rounded-xl p-3 text-xs text-rose-400 text-center space-y-3" {
+                        p { (err) }
+                        @if let Some(pid) = poll_id {
+                            div class="pt-2 border-t border-rose-500/10" {
+                                a href={"/poll/" (pid) "/results"} class="inline-block bg-rose-500/20 hover:bg-rose-500/30 text-rose-300 text-xs font-semibold py-1.5 px-4 rounded-xl border border-rose-500/30 transition-colors" {
+                                    "📊 View Poll Results"
+                                }
+                            }
+                        }
                     }
                 }
 
@@ -474,3 +487,42 @@ pub fn results_revealed_page(poll: &Poll, choices: &[Choice]) -> Markup {
         }
     }
 }
+
+pub fn login_page(error: Option<&str>) -> Markup {
+    html! {
+        div class="max-w-md mx-auto" {
+            div class="bg-slate-900/60 backdrop-blur-md border border-slate-800/80 rounded-3xl p-8 shadow-2xl space-y-6" {
+                div class="text-center space-y-2" {
+                    span class="text-4xl" { "🔒" }
+                    h1 class="text-2xl font-bold text-slate-100" { "Admin Login" }
+                    p class="text-xs text-slate-400" { "Authenticate to manage polls and view results" }
+                }
+
+                @if let Some(err) = error {
+                    div class="bg-rose-500/10 border border-rose-500/20 rounded-xl p-3 text-xs text-rose-400 text-center" {
+                        (err)
+                    }
+                }
+
+                form action="/login" method="POST" class="space-y-4" {
+                    div class="flex flex-col gap-2" {
+                        label for="username" class="text-xs font-semibold text-slate-400 uppercase tracking-wider" { "Username" }
+                        input type="text" id="username" name="username" required placeholder="admin"
+                            class="bg-slate-950/80 border border-slate-850 rounded-xl px-4 py-3 text-sm text-slate-200 focus:outline-none focus:ring-2 focus:ring-violet-500 focus:border-transparent transition-all";
+                    }
+
+                    div class="flex flex-col gap-2" {
+                        label for="password" class="text-xs font-semibold text-slate-400 uppercase tracking-wider" { "Password" }
+                        input type="password" id="password" name="password" required placeholder="••••••••"
+                            class="bg-slate-950/80 border border-slate-850 rounded-xl px-4 py-3 text-sm text-slate-200 focus:outline-none focus:ring-2 focus:ring-violet-500 focus:border-transparent transition-all";
+                    }
+
+                    button type="submit" class="w-full bg-gradient-to-r from-violet-600 to-indigo-600 hover:from-violet-500 hover:to-indigo-500 text-white font-semibold text-sm py-3 px-4 rounded-xl shadow-lg shadow-indigo-500/10 transition-all cursor-pointer text-center" {
+                        "Log In"
+                    }
+                }
+            }
+        }
+    }
+}
+

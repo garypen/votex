@@ -16,13 +16,13 @@ pub fn create_app(pool: Pool<SqliteConnectionManager>) -> Router {
     let admin_routes = Router::new()
         .route("/", get(handlers::admin_dashboard_handler))
         .route("/poll/create", post(handlers::create_poll_handler))
-        .route("/poll/:id", get(handlers::poll_management_handler))
+        .route("/poll/{id}", get(handlers::poll_management_handler))
         .route(
-            "/poll/:id/tokens/download",
+            "/poll/{id}/tokens/download",
             get(handlers::download_tokens_handler),
         )
-        .route("/poll/:id/close", post(handlers::close_poll_handler))
-        .route("/poll/:id/delete", post(handlers::delete_poll_handler))
+        .route("/poll/{id}/close", post(handlers::close_poll_handler))
+        .route("/poll/{id}/delete", post(handlers::delete_poll_handler))
         // Apply the auth middleware ONLY to these routes
         .layer(middleware::from_fn(handlers::admin_auth_middleware));
 
@@ -32,7 +32,12 @@ pub fn create_app(pool: Pool<SqliteConnectionManager>) -> Router {
             "/vote",
             get(handlers::voting_get_handler).post(handlers::voting_post_handler),
         )
-        .route("/poll/:id/results", get(handlers::poll_results_handler));
+        .route("/poll/{id}/results", get(handlers::poll_results_handler))
+        .route(
+            "/login",
+            get(handlers::login_get_handler).post(handlers::login_post_handler),
+        )
+        .route("/logout", get(handlers::logout_handler));
 
     // 3. Combine them and provide the database pool state to everything
     Router::new()
@@ -52,8 +57,8 @@ async fn main() {
         .init();
 
     // Setup SQLite connection pool
-    let db_path = "poll.db";
-    let manager = SqliteConnectionManager::file(db_path);
+    let db_path = std::env::var("DATABASE_PATH").unwrap_or_else(|_| "poll.db".to_string());
+    let manager = SqliteConnectionManager::file(&db_path);
     let pool = Pool::new(manager).expect("Failed to create connection pool");
 
     // Initialize database tables

@@ -29,14 +29,17 @@ pub struct CreatePollForm {
 pub struct VoteForm {
     pub token: String,
     pub choice_id: String,
+    pub poll_id: Option<String>,
 }
 
 #[derive(Deserialize)]
 pub struct TokenQuery {
     pub token: Option<String>,
+    pub poll_id: Option<String>,
 }
 
 // Custom error wrapper to return user-friendly error responses
+#[derive(Debug)]
 pub struct AppError(StatusCode, String);
 
 impl IntoResponse for AppError {
@@ -85,7 +88,52 @@ pub async fn admin_auth_middleware(
 
     // If unauthorized, redirect them to the admin login page
     // (Or return StatusCode::UNAUTHORIZED if it's an API route)
-    Ok(Redirect::to("/admin/login").into_response())
+    Ok(Redirect::to("/login").into_response())
+}
+
+#[derive(Deserialize)]
+pub struct LoginForm {
+    pub username: String,
+    pub password: String,
+}
+
+pub async fn login_get_handler(cookie_jar: CookieJar) -> impl IntoResponse {
+    // If already logged in, redirect to dashboard "/"
+    if let Some(cookie) = cookie_jar.get(SESSION_NAME) {
+        if cookie.value() == SESSION_KEY {
+            return Redirect::to("/").into_response();
+        }
+    }
+
+    let markup = templates::login_page(None);
+    Html(templates::layout("Admin Login | Votex", markup).into_string()).into_response()
+}
+
+pub async fn login_post_handler(
+    cookie_jar: CookieJar,
+    Form(payload): Form<LoginForm>,
+) -> Result<impl IntoResponse, AppError> {
+    let expected_password = std::env::var("ADMIN_PASSWORD").unwrap_or_else(|_| "admin".to_string());
+
+    if payload.username == "admin" && payload.password == expected_password {
+        let cookie = axum_extra::extract::cookie::Cookie::build((SESSION_NAME, SESSION_KEY))
+            .path("/")
+            .http_only(true)
+            .same_site(axum_extra::extract::cookie::SameSite::Strict)
+            .secure(true)
+            .build();
+
+        let updated_jar = cookie_jar.add(cookie);
+        Ok((updated_jar, Redirect::to("/")).into_response())
+    } else {
+        let markup = templates::login_page(Some("Invalid username or password."));
+        Ok(Html(templates::layout("Admin Login | Votex", markup).into_string()).into_response())
+    }
+}
+
+pub async fn logout_handler(cookie_jar: CookieJar) -> impl IntoResponse {
+    let updated_jar = cookie_jar.remove(axum_extra::extract::cookie::Cookie::new(SESSION_NAME, ""));
+    (updated_jar, Redirect::to("/login"))
 }
 // 1. Admin Dashboard
 pub async fn admin_dashboard_handler(
@@ -187,7 +235,7 @@ pub async fn download_tokens_handler(
 
     let mut body = String::new();
     for token in unused_tokens {
-        body.push_str(&format!("http://{}/vote?token={}\n", host, token));
+        body.push_str(&format!("http://{}/vote?poll_id={}&token={}\n", host, poll_id, token));
     }
 
     let filename = format!(
@@ -241,7 +289,7 @@ pub async fn voting_get_handler(
     let token = match query.token {
         Some(t) if !t.trim().is_empty() => t.trim().to_string(),
         _ => {
-            let markup = templates::enter_token_page(None);
+            let markup = templates::enter_token_page(None, query.poll_id.as_deref());
             return Ok(Html(
                 templates::layout("Enter Token | Votex", markup).into_string(),
             ));
@@ -252,7 +300,7 @@ pub async fn voting_get_handler(
     let poll_id = match db::verify_token(&pool, &token).map_err(map_db_error)? {
         Some(id) => id,
         None => {
-            let markup = templates::enter_token_page(Some("Invalid, used, or expired token."));
+            let markup = templates::enter_token_page(Some("Invalid, used, or expired token."), query.poll_id.as_deref());
             return Ok(Html(
                 templates::layout("Enter Token | Votex", markup).into_string(),
             ));
@@ -269,7 +317,7 @@ pub async fn voting_get_handler(
         })?;
 
     if poll.status != "active" {
-        let markup = templates::enter_token_page(Some("This poll has been closed."));
+        let markup = templates::enter_token_page(Some("This poll has been closed."), Some(&poll_id));
         return Ok(Html(
             templates::layout("Enter Token | Votex", markup).into_string(),
         ));
@@ -307,15 +355,19 @@ pub async fn voting_post_handler(
             }
         }
         Err(VoteError::InvalidToken) => {
-            let markup = templates::enter_token_page(Some(
-                "This token has already been consumed or is invalid.",
-            ));
+            let markup = templates::enter_token_page(
+                Some("This token has already been consumed or is invalid."),
+                payload.poll_id.as_deref(),
+            );
             Ok(Html(
                 templates::layout("Enter Token | Votex", markup).into_string(),
             ))
         }
         Err(VoteError::PollClosed) => {
-            let markup = templates::enter_token_page(Some("This poll is closed."));
+            let markup = templates::enter_token_page(
+                Some("This poll is closed."),
+                payload.poll_id.as_deref(),
+            );
             Ok(Html(
                 templates::layout("Enter Token | Votex", markup).into_string(),
             ))
@@ -517,13 +569,14 @@ mod tests {
         let token = &tokens[0];
 
         // 1. Voting Get Page with no token (should display enter token page)
-        let query = TokenQuery { token: None };
+        let query = TokenQuery { token: None, poll_id: None };
         let res = voting_get_handler(State(pool.clone()), Query(query)).await;
         assert!(res.is_ok());
 
         // 2. Voting Get Page with invalid token
         let query = TokenQuery {
             token: Some("invalid-token".to_string()),
+            poll_id: None,
         };
         let res = voting_get_handler(State(pool.clone()), Query(query)).await;
         assert!(res.is_ok()); // Still OK because it renders the enter token page with an error message
@@ -531,6 +584,7 @@ mod tests {
         // 3. Voting Get Page with valid token
         let query = TokenQuery {
             token: Some(token.clone()),
+            poll_id: None,
         };
         let res = voting_get_handler(State(pool.clone()), Query(query)).await;
         assert!(res.is_ok());
@@ -543,6 +597,7 @@ mod tests {
         let vote_form = VoteForm {
             token: token.clone(),
             choice_id: choice_id.clone(),
+            poll_id: None,
         };
         let res_vote = voting_post_handler(State(pool.clone()), Form(vote_form)).await;
         assert!(res_vote.is_ok());
@@ -555,6 +610,7 @@ mod tests {
         let vote_form_dup = VoteForm {
             token: token.clone(),
             choice_id: choice_id.clone(),
+            poll_id: None,
         };
         let res_vote_dup = voting_post_handler(State(pool.clone()), Form(vote_form_dup)).await;
         assert!(res_vote_dup.is_ok()); // Re-renders the enter token page with error message (so HTTP status is OK)
@@ -593,5 +649,97 @@ mod tests {
         let res_htmx =
             poll_results_handler(State(pool.clone()), Path(poll_id.clone()), headers).await;
         assert!(res_htmx.is_ok());
+    }
+
+    #[tokio::test]
+    async fn test_login_flow() {
+        let jar = CookieJar::new();
+
+        // 1. GET /login with no session cookie (should display login page)
+        let res_get = login_get_handler(jar.clone()).await.into_response();
+        assert_eq!(res_get.status(), StatusCode::OK);
+
+        // 2. GET /login with a valid session cookie (should redirect to dashboard)
+        use axum::extract::FromRequestParts;
+        let request = axum::http::Request::builder()
+            .header("cookie", format!("{}={}", SESSION_NAME, SESSION_KEY))
+            .body(axum::body::Body::empty())
+            .unwrap();
+        let (mut parts, _) = request.into_parts();
+        let jar_with_session = CookieJar::from_request_parts(&mut parts, &())
+            .await
+            .unwrap();
+        let res_get_auth = login_get_handler(jar_with_session.clone())
+            .await
+            .into_response();
+        assert_eq!(res_get_auth.status(), StatusCode::SEE_OTHER);
+        assert_eq!(
+            res_get_auth
+                .headers()
+                .get("Location")
+                .unwrap()
+                .to_str()
+                .unwrap(),
+            "/"
+        );
+
+        // 3. POST /login with incorrect credentials
+        let form_bad = Form(LoginForm {
+            username: "admin".to_string(),
+            password: "wrong-password".to_string(),
+        });
+        let res_post_bad = login_post_handler(jar.clone(), form_bad)
+            .await
+            .unwrap()
+            .into_response();
+        assert_eq!(res_post_bad.status(), StatusCode::OK);
+
+        // 4. POST /login with correct credentials
+        let form_good = Form(LoginForm {
+            username: "admin".to_string(),
+            password: "admin".to_string(),
+        });
+        let res_post_good = login_post_handler(jar.clone(), form_good)
+            .await
+            .unwrap()
+            .into_response();
+        assert_eq!(res_post_good.status(), StatusCode::SEE_OTHER);
+        assert_eq!(
+            res_post_good
+                .headers()
+                .get("Location")
+                .unwrap()
+                .to_str()
+                .unwrap(),
+            "/"
+        );
+
+        let cookies: Vec<_> = res_post_good
+            .headers()
+            .get_all("set-cookie")
+            .iter()
+            .collect();
+        assert!(!cookies.is_empty());
+        let cookie_str = cookies[0].to_str().unwrap();
+        assert!(cookie_str.contains("votex-admin=019e6ecd-4b76-7125-8778-68acf1b538a3"));
+        assert!(cookie_str.contains("HttpOnly"));
+        assert!(cookie_str.contains("SameSite=Strict"));
+        assert!(cookie_str.contains("Secure"));
+
+        // 5. GET /logout should clear the cookie and redirect to /login
+        let res_logout = logout_handler(jar_with_session).await.into_response();
+        assert_eq!(res_logout.status(), StatusCode::SEE_OTHER);
+        assert_eq!(
+            res_logout
+                .headers()
+                .get("Location")
+                .unwrap()
+                .to_str()
+                .unwrap(),
+            "/login"
+        );
+
+        let logout_cookies: Vec<_> = res_logout.headers().get_all("set-cookie").iter().collect();
+        assert!(!logout_cookies.is_empty());
     }
 }

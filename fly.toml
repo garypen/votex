@@ -1,0 +1,31 @@
+# fly.toml app configuration file generated for votex on 2026-05-28T16:30:09+01:00
+#
+# See https://fly.io/docs/reference/configuration/ for information about how to use this file.
+#
+
+app = 'votex'
+primary_region = 'lhr'
+
+[build]
+
+[[vm]]
+  size = "shared-cpu-1x"
+  memory_mb = 256
+
+
+[env]
+  PORT = "8080"
+  DATABASE_PATH = "/data/poll.db"
+
+[[mounts]]
+  source = "votex_data"
+  destination = "/data"
+
+# Ensure your HTTP service maps to port 8080 (the port in the Dockerfile)
+[http_service]
+  internal_port = 8080
+  force_https = true
+  auto_stop_machines = "suspend"
+  auto_start_machines = true
+  min_machines_running = 0
+  processes = ["app"]
