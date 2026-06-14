@@ -1,7 +1,7 @@
 use crate::db::{Choice, Poll};
 use maud::{DOCTYPE, Markup, html};
 
-pub fn layout(title: &str, content: Markup) -> Markup {
+pub fn layout(title: &str, content: Markup, is_authenticated: bool) -> Markup {
     html! {
         (DOCTYPE)
         html lang="en" class="h-full" {
@@ -25,13 +25,11 @@ pub fn layout(title: &str, content: Markup) -> Markup {
                 // Navigation Bar
                 header class="border-b border-slate-800/80 bg-slate-950/70 backdrop-blur-md sticky top-0 z-50 shadow-sm" {
                     div class="max-w-5xl mx-auto px-4 py-4 flex items-center justify-between" {
-                        a href="/" class="text-2xl font-bold tracking-tight bg-gradient-to-r from-violet-400 via-fuchsia-400 to-indigo-400 bg-clip-text text-transparent hover:opacity-90 transition-opacity flex items-center gap-2" {
+                        a href=(if is_authenticated { "/" } else { "/login" }) class="text-2xl font-bold tracking-tight bg-gradient-to-r from-violet-400 via-fuchsia-400 to-indigo-400 bg-clip-text text-transparent hover:opacity-90 transition-opacity flex items-center gap-2" {
                             span { "🔒" }
                             span { "Votex" }
                         }
-                        nav class="flex gap-4" {
-                            a href="/" class="text-sm font-medium text-slate-400 hover:text-slate-100 transition-colors py-1 px-3 rounded-lg hover:bg-slate-900/60" { "Dashboard" }
-                        }
+
                     }
                 }
 
@@ -43,7 +41,7 @@ pub fn layout(title: &str, content: Markup) -> Markup {
                 // Footer
                 footer class="border-t border-slate-900/80 bg-slate-950/40 py-6 text-center text-xs text-slate-500" {
                     p { "Votex • Cryptographically Blind Delayed-Reveal Polling" }
-                    p class="mt-1 text-slate-600" { "Rust + Axum + HTMX + SQLite" }
+                    p class="mt-1 text-slate-600" { "Private polls, public confidence." }
                 }
             }
         }
@@ -159,7 +157,7 @@ pub fn admin_dashboard(polls: &[(Poll, i32)]) -> Markup {
     }
 }
 
-pub fn poll_management(poll: &Poll, unused_tokens: &[String], host: &str) -> Markup {
+pub fn poll_management(poll: &Poll, unused_tokens: &[String], host: &str, scheme: &str) -> Markup {
     let total_voters = poll.total_voters;
     let unused_count = unused_tokens.len() as i32;
     let votes_cast = total_voters - unused_count;
@@ -238,7 +236,7 @@ pub fn poll_management(poll: &Poll, unused_tokens: &[String], host: &str) -> Mar
                         }
                         a href={"/poll/" (poll.id) "/tokens/download"} class="bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold py-2.5 px-4 rounded-xl border border-slate-750 flex items-center gap-2 transition-colors cursor-pointer" {
                             span { "📥" }
-                            span { "Download Links (.txt)" }
+                            span { "Download Links (.json)" }
                         }
                     }
 
@@ -249,7 +247,7 @@ pub fn poll_management(poll: &Poll, unused_tokens: &[String], host: &str) -> Mar
                     } @else {
                         div class="grid grid-cols-1 gap-3" {
                             @for token in unused_tokens {
-                                @let vote_url = format!("http://{}/vote?poll_id={}&token={}", host, poll.id, token);
+                                @let vote_url = format!("{}://{}/vote?poll_id={}&token={}", scheme, host, poll.id, token);
                                 div class="flex items-center gap-3 bg-slate-950/50 border border-slate-850 p-3 rounded-xl hover:border-slate-800 transition-colors" {
                                     input type="text" readonly value=(vote_url)
                                         class="bg-transparent border-none text-xs text-slate-300 flex-grow focus:outline-none select-all font-mono";
@@ -379,9 +377,6 @@ pub fn vote_success_page(poll_id: &str) -> Markup {
                     a href={"/poll/" (poll_id) "/results"} class="w-full bg-gradient-to-r from-violet-600 to-indigo-600 hover:from-violet-500 hover:to-indigo-500 text-white font-semibold py-3 px-4 rounded-xl shadow-lg shadow-indigo-500/10 transition-all text-center" {
                         "Check Results Status"
                     }
-                    a href="/" class="text-xs text-slate-400 hover:text-slate-300 transition-colors" {
-                        "Back to Dashboard"
-                    }
                 }
             }
         }
@@ -415,11 +410,7 @@ pub fn results_waiting_page(poll: &Poll, votes_cast: i32, total_voters: i32) -> 
                     p class="mt-2 text-[10px] text-slate-500" { "Page will automatically refresh. Keep this tab open." }
                 }
 
-                div class="pt-4 border-t border-slate-800/60" {
-                    a href="/" class="text-xs text-slate-400 hover:text-slate-300 transition-colors" {
-                        "Back to Dashboard"
-                    }
-                }
+
             }
         }
     }
@@ -478,11 +469,7 @@ pub fn results_revealed_page(poll: &Poll, choices: &[Choice]) -> Markup {
                     "Total Votes Cast: " (total_votes)
                 }
 
-                div class="pt-2 text-center" {
-                    a href="/" class="inline-block text-xs text-indigo-400 hover:text-indigo-300 font-medium transition-colors" {
-                        "← Return to Dashboard"
-                    }
-                }
+
             }
         }
     }
@@ -525,4 +512,3 @@ pub fn login_page(error: Option<&str>) -> Markup {
         }
     }
 }
-

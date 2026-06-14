@@ -66,19 +66,6 @@ async fn main() {
     println!("Database initialized successfully at {}", db_path);
 
     let app = create_app(pool);
-    /*
-    // Build routes
-    let app = Router::new()
-        .route("/", get(handlers::admin_dashboard_handler))
-        .route("/poll/create", post(handlers::create_poll_handler))
-        .route("/poll/:id", get(handlers::poll_management_handler))
-        .route("/poll/:id/tokens/download", get(handlers::download_tokens_handler))
-        .route("/poll/:id/close", post(handlers::close_poll_handler))
-        .route("/poll/:id/delete", post(handlers::delete_poll_handler))
-        .route("/vote", get(handlers::voting_get_handler).post(handlers::voting_post_handler))
-        .route("/poll/:id/results", get(handlers::poll_results_handler))
-        .with_state(pool);
-    */
 
     // Run the server
     let port = std::env::var("PORT")

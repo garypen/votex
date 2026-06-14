@@ -16,6 +16,17 @@ use crate::templates;
 static SESSION_KEY: &str = "019e6ecd-4b76-7125-8778-68acf1b538a3";
 static SESSION_NAME: &str = "votex-admin";
 
+tokio::task_local! {
+    pub static IS_AUTHENTICATED: bool;
+}
+
+fn is_logged_in(cookie_jar: &CookieJar) -> bool {
+    cookie_jar
+        .get(SESSION_NAME)
+        .map(|c| c.value() == SESSION_KEY)
+        .unwrap_or(false)
+}
+
 // Form payload structures
 #[derive(Deserialize)]
 pub struct CreatePollForm {
@@ -44,6 +55,7 @@ pub struct AppError(StatusCode, String);
 
 impl IntoResponse for AppError {
     fn into_response(self) -> Response {
+        let is_authenticated = IS_AUTHENTICATED.try_with(|&auth| auth).unwrap_or(false);
         let markup = templates::layout(
             "Error",
             html! {
@@ -60,6 +72,7 @@ impl IntoResponse for AppError {
                     }
                 }
             },
+            is_authenticated,
         );
         (self.0, Html(markup.into_string())).into_response()
     }
@@ -78,12 +91,14 @@ pub async fn admin_auth_middleware(
     next: Next,
 ) -> Result<Response, StatusCode> {
     // Check for your session token/cookie name
-    if let Some(cookie) = cookie_jar.get(SESSION_NAME) {
-        if cookie.value() == SESSION_KEY {
-            // Token is valid, proceed to the protected route
-            let response = next.run(request).await;
-            return Ok(response);
-        }
+    if let Some(cookie) = cookie_jar.get(SESSION_NAME)
+        && cookie.value() == SESSION_KEY
+    {
+        // Token is valid, proceed to the protected route
+        let response = IS_AUTHENTICATED
+            .scope(true, async move { next.run(request).await })
+            .await;
+        return Ok(response);
     }
 
     // If unauthorized, redirect them to the admin login page
@@ -99,14 +114,14 @@ pub struct LoginForm {
 
 pub async fn login_get_handler(cookie_jar: CookieJar) -> impl IntoResponse {
     // If already logged in, redirect to dashboard "/"
-    if let Some(cookie) = cookie_jar.get(SESSION_NAME) {
-        if cookie.value() == SESSION_KEY {
-            return Redirect::to("/").into_response();
-        }
+    if let Some(cookie) = cookie_jar.get(SESSION_NAME)
+        && cookie.value() == SESSION_KEY
+    {
+        return Redirect::to("/").into_response();
     }
 
     let markup = templates::login_page(None);
-    Html(templates::layout("Admin Login | Votex", markup).into_string()).into_response()
+    Html(templates::layout("Admin Login | Votex", markup, false).into_string()).into_response()
 }
 
 pub async fn login_post_handler(
@@ -127,7 +142,10 @@ pub async fn login_post_handler(
         Ok((updated_jar, Redirect::to("/")).into_response())
     } else {
         let markup = templates::login_page(Some("Invalid username or password."));
-        Ok(Html(templates::layout("Admin Login | Votex", markup).into_string()).into_response())
+        Ok(
+            Html(templates::layout("Admin Login | Votex", markup, false).into_string())
+                .into_response(),
+        )
     }
 }
 
@@ -149,7 +167,7 @@ pub async fn admin_dashboard_handler(
 
     let markup = templates::admin_dashboard(&polls_with_tokens);
     Ok(Html(
-        templates::layout("Dashboard | Votex", markup).into_string(),
+        templates::layout("Dashboard | Votex", markup, true).into_string(),
     ))
 }
 
@@ -205,18 +223,23 @@ pub async fn poll_management_handler(
 
     let unused_tokens = db::get_unused_tokens(&pool, &poll_id).map_err(map_db_error)?;
 
+    let scheme = headers
+        .get("x-forwarded-proto")
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("http");
+
     let host = headers
         .get("host")
         .and_then(|h| h.to_str().ok())
         .unwrap_or("localhost:3000");
 
-    let markup = templates::poll_management(&poll, &unused_tokens, host);
+    let markup = templates::poll_management(&poll, &unused_tokens, host, scheme);
     Ok(Html(
-        templates::layout("Manage Poll | Votex", markup).into_string(),
+        templates::layout("Manage Poll | Votex", markup, true).into_string(),
     ))
 }
 
-// 4. Download Tokens as TXT file
+// 4. Download Tokens as JSON file
 pub async fn download_tokens_handler(
     State(pool): State<DbPool>,
     Path(poll_id): Path<String>,
@@ -233,20 +256,27 @@ pub async fn download_tokens_handler(
         .and_then(|h| h.to_str().ok())
         .unwrap_or("localhost:3000");
 
-    let mut body = String::new();
+    let mut links = Vec::new();
     for token in unused_tokens {
-        body.push_str(&format!("http://{}/vote?poll_id={}&token={}\n", host, poll_id, token));
+        links.push(format!(
+            "http://{}/vote?poll_id={}&token={}",
+            host, poll_id, token
+        ));
     }
 
+    let line1 = serde_json::json!({ "subject": poll.title }).to_string();
+    let line2 = serde_json::json!({ "links": links }).to_string();
+    let body = format!("{}\n{}\n", line1, line2);
+
     let filename = format!(
-        "poll_links_{}.txt",
+        "poll_links_{}.json",
         poll.title.to_lowercase().replace(' ', "_")
     );
 
     let mut response = Response::new(axum::body::Body::from(body));
     response.headers_mut().insert(
         axum::http::header::CONTENT_TYPE,
-        axum::http::HeaderValue::from_static("text/plain; charset=utf-8"),
+        axum::http::HeaderValue::from_static("application/json; charset=utf-8"),
     );
     if let Ok(value) =
         axum::http::HeaderValue::from_str(&format!("attachment; filename=\"{}\"", filename))
@@ -283,15 +313,17 @@ pub async fn delete_poll_handler(
 
 // 7. Voting GET Form
 pub async fn voting_get_handler(
+    cookie_jar: CookieJar,
     State(pool): State<DbPool>,
     Query(query): Query<TokenQuery>,
 ) -> Result<impl IntoResponse, AppError> {
+    let logged_in = is_logged_in(&cookie_jar);
     let token = match query.token {
         Some(t) if !t.trim().is_empty() => t.trim().to_string(),
         _ => {
             let markup = templates::enter_token_page(None, query.poll_id.as_deref());
             return Ok(Html(
-                templates::layout("Enter Token | Votex", markup).into_string(),
+                templates::layout("Enter Token | Votex", markup, logged_in).into_string(),
             ));
         }
     };
@@ -300,9 +332,12 @@ pub async fn voting_get_handler(
     let poll_id = match db::verify_token(&pool, &token).map_err(map_db_error)? {
         Some(id) => id,
         None => {
-            let markup = templates::enter_token_page(Some("Invalid, used, or expired token."), query.poll_id.as_deref());
+            let markup = templates::enter_token_page(
+                Some("Invalid, used, or expired token."),
+                query.poll_id.as_deref(),
+            );
             return Ok(Html(
-                templates::layout("Enter Token | Votex", markup).into_string(),
+                templates::layout("Enter Token | Votex", markup, logged_in).into_string(),
             ));
         }
     };
@@ -317,9 +352,10 @@ pub async fn voting_get_handler(
         })?;
 
     if poll.status != "active" {
-        let markup = templates::enter_token_page(Some("This poll has been closed."), Some(&poll_id));
+        let markup =
+            templates::enter_token_page(Some("This poll has been closed."), Some(&poll_id));
         return Ok(Html(
-            templates::layout("Enter Token | Votex", markup).into_string(),
+            templates::layout("Enter Token | Votex", markup, logged_in).into_string(),
         ));
     }
 
@@ -327,15 +363,17 @@ pub async fn voting_get_handler(
 
     let markup = templates::voting_page(&poll, &choices, &token, None);
     Ok(Html(
-        templates::layout("Cast Vote | Votex", markup).into_string(),
+        templates::layout("Cast Vote | Votex", markup, logged_in).into_string(),
     ))
 }
 
 // 8. Voting POST Action (Cast vote and delete token)
 pub async fn voting_post_handler(
+    cookie_jar: CookieJar,
     State(pool): State<DbPool>,
     Form(payload): Form<VoteForm>,
 ) -> Result<impl IntoResponse, AppError> {
+    let logged_in = is_logged_in(&cookie_jar);
     // Determine the poll ID from token BEFORE casting, in case we need to re-render error
     let poll_id_res = db::verify_token(&pool, &payload.token).map_err(map_db_error)?;
 
@@ -345,7 +383,7 @@ pub async fn voting_post_handler(
             if let Some(poll_id) = poll_id_res {
                 let markup = templates::vote_success_page(&poll_id);
                 Ok(Html(
-                    templates::layout("Vote Cast | Votex", markup).into_string(),
+                    templates::layout("Vote Cast | Votex", markup, logged_in).into_string(),
                 ))
             } else {
                 Err(AppError(
@@ -360,7 +398,7 @@ pub async fn voting_post_handler(
                 payload.poll_id.as_deref(),
             );
             Ok(Html(
-                templates::layout("Enter Token | Votex", markup).into_string(),
+                templates::layout("Enter Token | Votex", markup, logged_in).into_string(),
             ))
         }
         Err(VoteError::PollClosed) => {
@@ -369,7 +407,7 @@ pub async fn voting_post_handler(
                 payload.poll_id.as_deref(),
             );
             Ok(Html(
-                templates::layout("Enter Token | Votex", markup).into_string(),
+                templates::layout("Enter Token | Votex", markup, logged_in).into_string(),
             ))
         }
         Err(VoteError::DatabaseError(e)) => Err(AppError(
@@ -381,6 +419,7 @@ pub async fn voting_post_handler(
 
 // 9. Results Page (With HTMX conditional rendering)
 pub async fn poll_results_handler(
+    cookie_jar: CookieJar,
     State(pool): State<DbPool>,
     Path(poll_id): Path<String>,
     headers: HeaderMap,
@@ -419,7 +458,10 @@ pub async fn poll_results_handler(
         } else {
             "Results | Votex"
         };
-        Ok(Html(templates::layout(title, content_markup).into_string()))
+        let logged_in = is_logged_in(&cookie_jar);
+        Ok(Html(
+            templates::layout(title, content_markup, logged_in).into_string(),
+        ))
     }
 }
 
@@ -545,7 +587,7 @@ mod tests {
             assert_eq!(response_download.status(), StatusCode::OK);
             assert_eq!(
                 response_download.headers().get("content-type").unwrap(),
-                "text/plain; charset=utf-8"
+                "application/json; charset=utf-8"
             );
             assert!(
                 response_download
@@ -554,8 +596,18 @@ mod tests {
                     .unwrap()
                     .to_str()
                     .unwrap()
-                    .contains("poll_links_poll_x.txt")
+                    .contains("poll_links_poll_x.json")
             );
+
+            // Verify body content
+            let body_bytes = axum::body::to_bytes(response_download.into_body(), 1024 * 1024)
+                .await
+                .unwrap();
+            let body_str = String::from_utf8(body_bytes.to_vec()).unwrap();
+            let lines: Vec<&str> = body_str.trim().lines().collect();
+            assert_eq!(lines.len(), 2);
+            assert!(lines[0].contains("\"subject\":\"Poll X\""));
+            assert!(lines[1].contains("\"links\":["));
         }
     }
 
@@ -569,8 +621,11 @@ mod tests {
         let token = &tokens[0];
 
         // 1. Voting Get Page with no token (should display enter token page)
-        let query = TokenQuery { token: None, poll_id: None };
-        let res = voting_get_handler(State(pool.clone()), Query(query)).await;
+        let query = TokenQuery {
+            token: None,
+            poll_id: None,
+        };
+        let res = voting_get_handler(CookieJar::new(), State(pool.clone()), Query(query)).await;
         assert!(res.is_ok());
 
         // 2. Voting Get Page with invalid token
@@ -578,7 +633,7 @@ mod tests {
             token: Some("invalid-token".to_string()),
             poll_id: None,
         };
-        let res = voting_get_handler(State(pool.clone()), Query(query)).await;
+        let res = voting_get_handler(CookieJar::new(), State(pool.clone()), Query(query)).await;
         assert!(res.is_ok()); // Still OK because it renders the enter token page with an error message
 
         // 3. Voting Get Page with valid token
@@ -586,7 +641,7 @@ mod tests {
             token: Some(token.clone()),
             poll_id: None,
         };
-        let res = voting_get_handler(State(pool.clone()), Query(query)).await;
+        let res = voting_get_handler(CookieJar::new(), State(pool.clone()), Query(query)).await;
         assert!(res.is_ok());
 
         // Get choices to vote on
@@ -599,7 +654,8 @@ mod tests {
             choice_id: choice_id.clone(),
             poll_id: None,
         };
-        let res_vote = voting_post_handler(State(pool.clone()), Form(vote_form)).await;
+        let res_vote =
+            voting_post_handler(CookieJar::new(), State(pool.clone()), Form(vote_form)).await;
         assert!(res_vote.is_ok());
         if let Ok(r) = res_vote {
             let response_vote = r.into_response();
@@ -612,7 +668,8 @@ mod tests {
             choice_id: choice_id.clone(),
             poll_id: None,
         };
-        let res_vote_dup = voting_post_handler(State(pool.clone()), Form(vote_form_dup)).await;
+        let res_vote_dup =
+            voting_post_handler(CookieJar::new(), State(pool.clone()), Form(vote_form_dup)).await;
         assert!(res_vote_dup.is_ok()); // Re-renders the enter token page with error message (so HTTP status is OK)
         if let Ok(r) = res_vote_dup {
             let response_vote_dup = r.into_response();
@@ -631,8 +688,13 @@ mod tests {
 
         // 1. Get results while poll is waiting (voters_cast = 0 / 1)
         let mut headers = HeaderMap::new();
-        let res =
-            poll_results_handler(State(pool.clone()), Path(poll_id.clone()), headers.clone()).await;
+        let res = poll_results_handler(
+            CookieJar::new(),
+            State(pool.clone()),
+            Path(poll_id.clone()),
+            headers.clone(),
+        )
+        .await;
         assert!(res.is_ok());
 
         // 2. Cast vote to finalize poll
@@ -640,14 +702,24 @@ mod tests {
         db::cast_vote(&pool, token, &poll_choices[0].id).unwrap();
 
         // 3. Get results after poll is completed (reveal results)
-        let res_revealed =
-            poll_results_handler(State(pool.clone()), Path(poll_id.clone()), headers.clone()).await;
+        let res_revealed = poll_results_handler(
+            CookieJar::new(),
+            State(pool.clone()),
+            Path(poll_id.clone()),
+            headers.clone(),
+        )
+        .await;
         assert!(res_revealed.is_ok());
 
         // 4. Get results using HTMX request (HX-Request header present)
         headers.insert("hx-request", "true".parse().unwrap());
-        let res_htmx =
-            poll_results_handler(State(pool.clone()), Path(poll_id.clone()), headers).await;
+        let res_htmx = poll_results_handler(
+            CookieJar::new(),
+            State(pool.clone()),
+            Path(poll_id.clone()),
+            headers,
+        )
+        .await;
         assert!(res_htmx.is_ok());
     }
 
